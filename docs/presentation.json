@@ -52,7 +52,7 @@
         "detail": "FLUSH at the fourth event"
       }
     ],
-    "result": "The tool call remains buffered for three events and flushes on the fourth."
+    "result": "Tool calls buffer for three events, then flush on the fourth."
   },
   "integrations": {
     "title": "Supported input and output routes",
