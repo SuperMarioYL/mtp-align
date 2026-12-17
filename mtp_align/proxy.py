@@ -6,27 +6,60 @@ the model emits a tool-call chunk, defers it to the next MTP decode-window
 boundary instead of letting the agent interrupt the stream mid-window — the
 core thesis of MTP-Align.
 
-This is the m2 milestone scaffold: the streaming passthrough, window
-tracking, and tool-call flush-at-boundary are wired in so the proxy runs and
-demonstrates the mechanism. Full validation against OpenCode/Hermes (m3)
-and production hardening (backpressure, partial-chunk tool-call
-reconstruction across deltas) are tracked as follow-ons.
+Each completion owns an isolated scheduler and metrics collector. Upstream
+SSE events are assembled on their blank-line boundary, inspected as one
+payload (tool-call deltas are coalesced per index), and re-framed with
+spec-conformant event separators. Upstream status errors before the stream
+starts pass through verbatim; failures after a 200 stream has started become
+one parseable SSE error event followed by ``[DONE]``.
 """
 
 from __future__ import annotations
 
 import json
+from contextlib import AsyncExitStack
 from typing import Any, AsyncIterator
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import StreamingResponse, JSONResponse, Response
-from httpx import HTTPError
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from httpx import HTTPError, Timeout
 
 from . import __version__
 from .config import MTPConfig
 from .metrics import MetricsCollector
 from .scheduler import FlushDecision, MTPScheduler, ToolCall
+
+# Finite upstream timeouts for the streaming route. The passthrough route keeps
+# its own 30 s timeout; these bound a stalled llama.cpp stream so it can enter
+# the SSE error-frame path instead of blocking forever after 200 headers.
+STREAM_CONNECT_TIMEOUT_S = 10.0
+STREAM_READ_TIMEOUT_S = 60.0
+STREAM_WRITE_TIMEOUT_S = 10.0
+STREAM_POOL_TIMEOUT_S = 10.0
+
+
+def _stream_timeout() -> Timeout:
+    return Timeout(
+        connect=STREAM_CONNECT_TIMEOUT_S,
+        read=STREAM_READ_TIMEOUT_S,
+        write=STREAM_WRITE_TIMEOUT_S,
+        pool=STREAM_POOL_TIMEOUT_S,
+    )
+
+
+def _sse_headers() -> dict[str, str]:
+    return {"Cache-Control": "no-cache", "X-MTP-Align": __version__}
+
+
+def _response_content_type(resp: Any) -> str | None:
+    headers = resp.headers
+    content_type = headers.get("content-type")
+    if content_type is None:
+        for key, value in headers.items():
+            if key.lower() == "content-type":
+                return value
+    return content_type
 
 
 def create_app(config: MTPConfig | None = None) -> FastAPI:
@@ -46,6 +79,7 @@ def create_app(config: MTPConfig | None = None) -> FastAPI:
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
+        # snapshot of the most recently started request, never an aggregate
         s: MTPScheduler = app.state.scheduler
         return {
             "status": "ok",
@@ -79,64 +113,106 @@ def create_app(config: MTPConfig | None = None) -> FastAPI:
                     }
                 },
             )
+
         upstream = cfg.upstream
-        scheduler: MTPScheduler = app.state.scheduler
-        metrics: MetricsCollector = app.state.metrics
-        # each request is an independent decode stream starting at offset 0
-        scheduler.reset()
-        metrics.reset()
+        # Every request owns its scheduler and metrics collector, so starting
+        # or advancing one request never resets or blends another in-flight
+        # request's window position, pending batch, or token accounting.
+        scheduler = MTPScheduler(
+            window_size=cfg.window_size,
+            max_batch=cfg.max_batch,
+            flush_policy=cfg.flush_policy,
+        )
+        metrics = MetricsCollector(
+            scheduler=scheduler,
+            interval_s=cfg.metrics_interval_s,
+            stream=app.state.metrics.stream,
+        )
+        app.state.scheduler = scheduler
+        app.state.metrics = metrics
+
+        # Open the upstream stream before committing the downstream response so
+        # pre-stream 4xx/5xx statuses and bodies pass through verbatim.
+        stack = AsyncExitStack()
+        try:
+            client = await stack.enter_async_context(
+                httpx.AsyncClient(timeout=_stream_timeout())
+            )
+            resp = await stack.enter_async_context(
+                client.stream("POST", f"{upstream}/v1/chat/completions", json=body)
+            )
+        except HTTPError as exc:
+            await stack.aclose()
+            metrics.final()
+            return StreamingResponse(
+                _error_stream(502, f"upstream request failed: {exc}".encode()),
+                media_type="text/event-stream",
+                headers=_sse_headers(),
+            )
+
+        if resp.status_code >= 400:
+            try:
+                error_body = await resp.aread()
+            finally:
+                await stack.aclose()
+            metrics.final()
+            return Response(
+                content=error_body,
+                status_code=resp.status_code,
+                media_type=_response_content_type(resp),
+            )
 
         async def stream_and_align() -> AsyncIterator[bytes]:
-            tool_buffer: list[str] = []  # buffered tool-call SSE chunks (aligned)
+            tool_buffer: list[str] = []  # buffered tool-call SSE events (aligned)
             try:
                 try:
-                    async with httpx.AsyncClient(timeout=None) as client:
-                        async with client.stream(
-                            "POST",
-                            f"{upstream}/v1/chat/completions",
-                            json=body,
-                        ) as resp:
-                            if resp.status_code >= 400:
-                                text = await resp.aread()
-                                yield _sse_error(resp.status_code, text)
-                                return
-                            async for line in resp.aiter_lines():
-                                if not line:
-                                    continue
-                                # end-of-stream is itself a flush point: drain before [DONE]
-                                is_done = line.startswith("data:") and line[5:].strip() == "[DONE]"
-                                out, is_tool, decision = _inspect_line(line, scheduler, metrics)
-                                flush_now = decision is FlushDecision.FLUSH or is_done
-                                if is_tool and cfg.flush_policy == "window_boundary":
-                                    # defer this tool-call chunk to the next boundary
-                                    tool_buffer.append(out)
-                                    if flush_now:
-                                        for chunk in _drain(tool_buffer, scheduler):
-                                            yield chunk
-                                    continue
-                                # forward content/role chunks immediately; flush buffered tool calls
-                                if flush_now and tool_buffer:
-                                    for chunk in _drain(tool_buffer, scheduler):
-                                        yield chunk
-                                if out:
-                                    yield out.encode()
-                            # drain anything still buffered if the stream ended without [DONE]
+                    async for event in _iter_sse_events(resp.aiter_lines()):
+                        out, is_tool, decision = _inspect_event(
+                            event, scheduler, metrics
+                        )
+                        is_done = _is_done_event(event)
+                        # end-of-stream and a terminal finish_reason are flush points
+                        flush_now = decision is FlushDecision.FLUSH or is_done
+                        if is_tool and cfg.flush_policy == "window_boundary":
+                            # defer this tool-call event to the next boundary
+                            tool_buffer.append(out)
+                            if flush_now:
+                                for chunk in _drain(tool_buffer, scheduler):
+                                    yield chunk
+                            continue
+                        # forward content/role events immediately; buffered tool
+                        # calls drain before the boundary-crossing event / finish chunk
+                        if flush_now and (tool_buffer or scheduler.batch.pending):
                             for chunk in _drain(tool_buffer, scheduler):
                                 yield chunk
+                        if out:
+                            yield out.encode()
+                    # drain anything still buffered if the stream ended without [DONE]
+                    if tool_buffer or scheduler.batch.pending:
+                        for chunk in _drain(tool_buffer, scheduler):
+                            yield chunk
                 except HTTPError as exc:
-                    # the upstream never accepted the stream, or broke mid-body:
-                    # answer with one parseable SSE error event instead of letting
-                    # the exception escape a response whose 200 headers are gone
-                    yield _sse_error(502, f"upstream request failed: {exc}".encode())
+                    # a failure after 200 headers was committed: drain received
+                    # tool calls, then answer with one parseable SSE error event
+                    if tool_buffer or scheduler.batch.pending:
+                        for chunk in _drain(tool_buffer, scheduler):
+                            yield chunk
+                    yield _sse_error(
+                        502, f"upstream request failed: {exc}".encode()
+                    )
             finally:
-                # one forced summary line per request, even when the whole
-                # completion finishes inside a single metrics interval
+                # normal end, mid-stream error, and cancellation share this path:
+                # no received chunk is emitted after termination and no pending
+                # entry survives the request.
+                tool_buffer.clear()
+                scheduler.flush()
                 metrics.final()
+                await stack.aclose()
 
         return StreamingResponse(
             stream_and_align(),
             media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-MTP-Align": __version__},
+            headers=_sse_headers(),
         )
 
     @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
@@ -162,18 +238,60 @@ def create_app(config: MTPConfig | None = None) -> FastAPI:
     return app
 
 
-def _frame(line: str) -> str:
-    """Re-frame one upstream SSE line for the downstream stream.
+async def _error_stream(status: int, body: bytes) -> AsyncIterator[bytes]:
+    yield _sse_error(status, body)
 
-    ``aiter_lines`` strips terminators and blank separator lines, so the frame
-    must be rebuilt: a ``data:`` line is a complete SSE event and needs the
-    trailing blank line strict parsers (e.g. the OpenAI SDK) dispatch on;
-    other lines (``event:``, comments) keep a single newline so they stay
-    attached to the data line that ends their event.
+
+async def _iter_sse_events(
+    lines: AsyncIterator[str],
+) -> AsyncIterator[list[str]]:
+    """Group upstream SSE lines into complete events (one event per list).
+
+    Per WHATWG SSE an event ends at a blank line. Scripted test upstreams omit
+    separator lines, so an event whose joined data payload is already complete
+    JSON (or ``[DONE]``) is also treated as terminated; single-line events keep
+    their original immediate framing.
     """
-    if line.startswith("data:"):
-        return line + "\n\n"
-    return line + "\n"
+    event: list[str] = []
+    async for line in lines:
+        if line == "":
+            if event:
+                yield event
+                event = []
+            continue
+        event.append(line)
+        if _event_complete(event):
+            yield event
+            event = []
+    if event:
+        yield event
+
+
+def _event_data(event: list[str]) -> str:
+    values = [line[5:].strip() for line in event if line.startswith("data:")]
+    return "\n".join(values)
+
+
+def _event_complete(event: list[str]) -> bool:
+    data = _event_data(event)
+    if not data:
+        return False
+    if data.strip() == "[DONE]":
+        return True
+    try:
+        json.loads(data)
+    except (json.JSONDecodeError, ValueError):
+        return False
+    return True
+
+
+def _is_done_event(event: list[str]) -> bool:
+    return _event_data(event).strip() == "[DONE]"
+
+
+def _frame_event(event: list[str]) -> str:
+    """Re-frame one upstream SSE event with a single trailing blank terminator."""
+    return "\n".join(event) + "\n\n"
 
 
 def _drain(tool_buffer: list[str], scheduler: MTPScheduler) -> list[bytes]:
@@ -184,43 +302,64 @@ def _drain(tool_buffer: list[str], scheduler: MTPScheduler) -> list[bytes]:
     return chunks
 
 
-def _inspect_line(
-    line: str, scheduler: MTPScheduler, metrics: MetricsCollector
+def _inspect_event(
+    event: list[str], scheduler: MTPScheduler, metrics: MetricsCollector
 ) -> tuple[str, bool, FlushDecision]:
-    """Inspect one upstream SSE line; advance the window and detect tool calls.
+    """Inspect one upstream SSE event; advance the window and detect tool calls.
 
-    Returns ``(outgoing_line, is_tool_call, flush_decision)``. Decoded tokens
+    Returns ``(outgoing_event, is_tool_call, flush_decision)``. Decoded tokens
     advance the MTP window and the metrics collector; tool-call deltas are
     queued with the scheduler (under ``window_boundary`` policy) so the next
-    window boundary triggers a flush. The flush decision is propagated from
-    every line, including content-only lines that cross a boundary.
+    window boundary — or a terminal ``finish_reason`` chunk — triggers a flush.
+    Malformed payloads are forwarded opaque and never abort the stream.
     """
-    out = _frame(line)
-    if not line.startswith("data:"):
+    out = _frame_event(event)
+    if not any(line.startswith("data:") for line in event):
         return out, False, FlushDecision.WAIT
-    data = line[5:].strip()
-    if data == "[DONE]":
+    data = _event_data(event)
+    if data.strip() == "[DONE]":
         return out, False, FlushDecision.WAIT
+
     is_tool = False
     decision = FlushDecision.WAIT
     try:
         payload = json.loads(data)
-        choices = payload.get("choices") or []
+        if not isinstance(payload, dict):
+            # non-object payload: opaque event, forward framed without inspecting
+            return out, False, FlushDecision.WAIT
+        choices = payload.get("choices")
+        if not isinstance(choices, list):
+            choices = []
         for choice in choices:
-            delta = choice.get("delta") or {}
+            if not isinstance(choice, dict):
+                continue
+            if choice.get("finish_reason") is not None:
+                # a terminal chunk is a flush point: deferred tool calls must be
+                # delivered before the client finalizes the choice on it
+                decision = FlushDecision.FLUSH
+            delta = choice.get("delta")
+            if not isinstance(delta, dict):
+                continue
             tool_calls = delta.get("tool_calls")
-            if tool_calls:
-                is_tool = True
-                if scheduler.flush_policy == "window_boundary":
-                    # register pendingness so the next boundary triggers a flush
-                    for tc in tool_calls:
-                        fn = tc.get("function") or {}
-                        scheduler.queue_tool_call(
-                            ToolCall(
-                                id=int(tc.get("index") or 0),
-                                name=str(fn.get("name", "")),
-                            )
-                        )
+            if isinstance(tool_calls, list):
+                for tc in tool_calls:
+                    if not isinstance(tc, dict):
+                        continue
+                    fn = tc.get("function")
+                    if not isinstance(fn, dict):
+                        fn = {}
+                    raw_index = tc.get("index")
+                    try:
+                        index = int(raw_index if raw_index is not None else 0)
+                    except (TypeError, ValueError):
+                        continue
+                    name = fn.get("name", "")
+                    if not isinstance(name, str):
+                        name = str(name)
+                    is_tool = True
+                    if scheduler.flush_policy == "window_boundary":
+                        # coalesced by index: fragments of one call are one entry
+                        scheduler.queue_tool_call(ToolCall(id=index, name=name))
             content = delta.get("content")
             if isinstance(content, str) and content:
                 for _ in content:
@@ -229,11 +368,12 @@ def _inspect_line(
                         decision = FlushDecision.FLUSH
                     metrics.on_token()
             elif is_tool:
-                # a tool-call chunk without content still advances the window once
+                # a tool-call event without content still advances the window once
                 if scheduler.on_token() is FlushDecision.FLUSH:
                     decision = FlushDecision.FLUSH
                 metrics.on_token()
-    except json.JSONDecodeError:
+    except (AttributeError, TypeError, ValueError):
+        # malformed upstream payload shape: forward it framed and keep streaming
         pass
     return out, is_tool, decision
 
