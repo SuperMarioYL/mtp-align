@@ -29,6 +29,7 @@ Two engines are provided:
 from __future__ import annotations
 
 import asyncio
+import json
 import random
 import time
 from dataclasses import dataclass
@@ -238,8 +239,6 @@ class HttpEngine:
                 delivered, chunk, arrivals = await self._stream_once(
                     client, budget, abort_at, prefix="".join(decoded_prefix)
                 )
-                if delivered == 0:
-                    break
                 for i, arrived_at in enumerate(arrivals):
                     offset = total + i + 1
                     scheduler.on_token(Token(offset=offset))
@@ -330,6 +329,24 @@ class HttpEngine:
                     data = line[5:].strip()
                     if data == "[DONE]":
                         break
+                    try:
+                        payload = json.loads(data)
+                    except ValueError as exc:
+                        raise RuntimeError(
+                            f"upstream {self.config.upstream} returned a malformed "
+                            f"SSE frame: {data!r}"
+                        ) from exc
+                    if isinstance(payload, dict) and payload.get("error") is not None:
+                        error = payload["error"]
+                        message = (
+                            error.get("message", error)
+                            if isinstance(error, dict)
+                            else error
+                        )
+                        raise RuntimeError(
+                            f"upstream {self.config.upstream} returned an error "
+                            f"frame: {message}"
+                        )
                     # one SSE data frame ≈ one token chunk in the streaming protocol
                     delivered += 1
                     arrivals.append(time.monotonic())
@@ -341,6 +358,11 @@ class HttpEngine:
                 f"stream from {self.config.upstream} failed: {exc}. "
                 "Check the model is loaded with MTP/DSpark enabled."
             ) from exc
+        if delivered == 0:
+            raise RuntimeError(
+                f"upstream {self.config.upstream} returned no tokens before the "
+                "stream ended"
+            )
         return delivered, "".join(chunk)[:200], arrivals
 
 

@@ -164,10 +164,50 @@ def create_app(config: MTPConfig | None = None) -> FastAPI:
 
         async def stream_and_align() -> AsyncIterator[bytes]:
             tool_buffer: list[str] = []  # buffered tool-call SSE events (aligned)
+            # A complete single-line data event is inspected immediately but its
+            # bytes are held until the event is known to be terminated, so
+            # metadata lines trailing the data line stay in the same frame.
+            held_body: str | None = None
+            held_is_tool = False
+
+            def finalize_held() -> list[bytes]:
+                nonlocal held_body, held_is_tool
+                chunks: list[bytes] = []
+                if held_body is None:
+                    return chunks
+                framed = held_body + "\n\n"
+                if held_is_tool and cfg.flush_policy == "window_boundary":
+                    tool_buffer.append(framed)
+                else:
+                    chunks.append(framed.encode())
+                held_body = None
+                held_is_tool = False
+                return chunks
+
             try:
                 try:
-                    async for event in _iter_sse_events(resp.aiter_lines()):
-                        out, is_tool, decision = _inspect_event(
+                    async for event, terminated in _iter_sse_events(
+                        resp.aiter_lines()
+                    ):
+                        if not event:
+                            # blank separator after a provisionally emitted event
+                            for chunk in finalize_held():
+                                yield chunk
+                            continue
+                        if held_body is not None and not any(
+                            line.startswith("data:") for line in event
+                        ):
+                            # metadata trailing a data line belongs to that event
+                            held_body = held_body + "\n" + "\n".join(event)
+                            if terminated:
+                                for chunk in finalize_held():
+                                    yield chunk
+                            continue
+
+                        for chunk in finalize_held():
+                            yield chunk
+
+                        out_body, is_tool, decision = _inspect_event(
                             event, scheduler, metrics
                         )
                         is_done = _is_done_event(event)
@@ -175,18 +215,27 @@ def create_app(config: MTPConfig | None = None) -> FastAPI:
                         flush_now = decision is FlushDecision.FLUSH or is_done
                         if is_tool and cfg.flush_policy == "window_boundary":
                             # defer this tool-call event to the next boundary
-                            tool_buffer.append(out)
                             if flush_now:
+                                tool_buffer.append(out_body + "\n\n")
                                 for chunk in _drain(tool_buffer, scheduler):
                                     yield chunk
+                            else:
+                                held_body = out_body
+                                held_is_tool = True
                             continue
                         # forward content/role events immediately; buffered tool
                         # calls drain before the boundary-crossing event / finish chunk
                         if flush_now and (tool_buffer or scheduler.batch.pending):
                             for chunk in _drain(tool_buffer, scheduler):
                                 yield chunk
-                        if out:
-                            yield out.encode()
+                        if terminated:
+                            yield (out_body + "\n\n").encode()
+                        else:
+                            held_body = out_body
+                            held_is_tool = False
+                    # normal end without a trailing blank line
+                    for chunk in finalize_held():
+                        yield chunk
                     # drain anything still buffered if the stream ended without [DONE]
                     if tool_buffer or scheduler.batch.pending:
                         for chunk in _drain(tool_buffer, scheduler):
@@ -194,6 +243,8 @@ def create_app(config: MTPConfig | None = None) -> FastAPI:
                 except HTTPError as exc:
                     # a failure after 200 headers was committed: drain received
                     # tool calls, then answer with one parseable SSE error event
+                    for chunk in finalize_held():
+                        yield chunk
                     if tool_buffer or scheduler.batch.pending:
                         for chunk in _drain(tool_buffer, scheduler):
                             yield chunk
@@ -204,6 +255,8 @@ def create_app(config: MTPConfig | None = None) -> FastAPI:
                 # normal end, mid-stream error, and cancellation share this path:
                 # no received chunk is emitted after termination and no pending
                 # entry survives the request.
+                held_body = None
+                held_is_tool = False
                 tool_buffer.clear()
                 scheduler.flush()
                 metrics.final()
@@ -244,27 +297,31 @@ async def _error_stream(status: int, body: bytes) -> AsyncIterator[bytes]:
 
 async def _iter_sse_events(
     lines: AsyncIterator[str],
-) -> AsyncIterator[list[str]]:
-    """Group upstream SSE lines into complete events (one event per list).
+) -> AsyncIterator[tuple[list[str], bool]]:
+    """Group upstream SSE lines into events paired with a termination flag.
 
     Per WHATWG SSE an event ends at a blank line. Scripted test upstreams omit
     separator lines, so an event whose joined data payload is already complete
-    JSON (or ``[DONE]``) is also treated as terminated; single-line events keep
-    their original immediate framing.
+    JSON (or ``[DONE]``) is emitted as soon as it forms; the flag is then
+    ``False`` so the consumer can still attach trailing metadata lines
+    (``event:``/``id:``/``retry:``/comments) before framing. A blank line emits
+    an empty-event sentinel when nothing is pending so that held events close.
     """
     event: list[str] = []
     async for line in lines:
         if line == "":
             if event:
-                yield event
+                yield event, True
                 event = []
+            else:
+                yield [], True
             continue
         event.append(line)
         if _event_complete(event):
-            yield event
+            yield event, False
             event = []
     if event:
-        yield event
+        yield event, True
 
 
 def _event_data(event: list[str]) -> str:
@@ -290,8 +347,8 @@ def _is_done_event(event: list[str]) -> bool:
 
 
 def _frame_event(event: list[str]) -> str:
-    """Re-frame one upstream SSE event with a single trailing blank terminator."""
-    return "\n".join(event) + "\n\n"
+    """One upstream SSE event as its body lines (no trailing blank yet)."""
+    return "\n".join(event)
 
 
 def _drain(tool_buffer: list[str], scheduler: MTPScheduler) -> list[bytes]:
@@ -307,7 +364,8 @@ def _inspect_event(
 ) -> tuple[str, bool, FlushDecision]:
     """Inspect one upstream SSE event; advance the window and detect tool calls.
 
-    Returns ``(outgoing_event, is_tool_call, flush_decision)``. Decoded tokens
+    Returns ``(event_body, is_tool_call, flush_decision)`` where ``event_body``
+    is the event's lines un-terminated (no trailing blank line). Decoded tokens
     advance the MTP window and the metrics collector; tool-call deltas are
     queued with the scheduler (under ``window_boundary`` policy) so the next
     window boundary — or a terminal ``finish_reason`` chunk — triggers a flush.

@@ -793,6 +793,19 @@ async def test_event_metadata_lines_stay_attached_to_payload(monkeypatch):
     assert app.state.scheduler.tokens_seen() == 1
 
 
+async def test_event_metadata_after_data_stays_in_single_event(monkeypatch):
+    """Metadata lines following the data line stay in the same SSE event."""
+    app = proxy_mod.create_app(make_config())
+    payload = sse_line({"content": "a"})
+    trailing = ["id: 7", "retry: 1000", ": note"]
+    lines = [payload, *trailing, "", "data: [DONE]", ""]
+    resp = await post_completion(app, monkeypatch, lines)
+    assert resp.text == (
+        "\n".join([payload, *trailing]) + "\n\ndata: [DONE]\n\n"
+    )
+    assert app.state.scheduler.tokens_seen() == 1
+
+
 class _CaptureClient:
     """Client context capturing the timeout passed by the proxy."""
 

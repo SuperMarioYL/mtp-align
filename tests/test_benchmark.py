@@ -145,6 +145,10 @@ class _ResponseStream:
         return None
 
     async def aiter_lines(self):
+        if self._upstream.frames is not None:
+            for line in self._upstream.frames:
+                yield line
+            return
         n = self._max_tokens
         if self._upstream.cap is not None:
             n = min(n, self._upstream.cap)
@@ -180,9 +184,16 @@ class _ScriptedUpstream:
 
     HTTPError = httpx.HTTPError
 
-    def __init__(self, *, delay: float = 0.0, cap: int | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        delay: float = 0.0,
+        cap: int | None = None,
+        frames: list[str] | None = None,
+    ) -> None:
         self.delay = delay
         self.cap = cap
+        self.frames = frames
         self.stream_calls = 0
 
     def AsyncClient(self, **kwargs: object) -> _FakeClient:  # noqa: N802
@@ -190,9 +201,13 @@ class _ScriptedUpstream:
 
 
 def _install_upstream(
-    monkeypatch: pytest.MonkeyPatch, *, delay: float = 0.0, cap: int | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    delay: float = 0.0,
+    cap: int | None = None,
+    frames: list[str] | None = None,
 ) -> _ScriptedUpstream:
-    upstream = _ScriptedUpstream(delay=delay, cap=cap)
+    upstream = _ScriptedUpstream(delay=delay, cap=cap, frames=frames)
     monkeypatch.setattr(benchmark_mod, "httpx", upstream)
     return upstream
 
@@ -274,3 +289,52 @@ def test_http_engine_completes_when_responses_are_capped_below_warmup(
     # the 31 post-warmup token intervals (tokens 33..64) must be timed
     assert result.wall_s >= 31 * 0.003 * 0.8
     assert result.tps == pytest.approx(32 / result.wall_s)
+
+
+# ---------------------------------------------------------------------------
+# HttpEngine error frames and empty streams
+# ---------------------------------------------------------------------------
+
+
+def test_http_engine_raises_on_streamed_error_frame(monkeypatch: pytest.MonkeyPatch):
+    cfg = MTPConfig(
+        window_size=4, benchmark_tokens=8, benchmark_tool_calls=0, benchmark_warmup=0
+    )
+    workload = build_workload(cfg, seed=42)
+    _install_upstream(
+        monkeypatch,
+        frames=['data: {"error": {"message": "model unloaded"}}', "data: [DONE]"],
+    )
+
+    with pytest.raises(RuntimeError, match="model unloaded"):
+        asyncio.run(HttpEngine(cfg).run(workload, "aligned"))
+
+
+def test_http_engine_raises_on_done_only_stream(monkeypatch: pytest.MonkeyPatch):
+    cfg = MTPConfig(
+        window_size=4, benchmark_tokens=8, benchmark_tool_calls=0, benchmark_warmup=0
+    )
+    workload = build_workload(cfg, seed=42)
+    _install_upstream(monkeypatch, frames=["data: [DONE]"])
+
+    with pytest.raises(RuntimeError, match="returned no tokens"):
+        asyncio.run(HttpEngine(cfg).run(workload, "naive"))
+
+
+def test_http_engine_healthy_frames_still_count_tokens(monkeypatch: pytest.MonkeyPatch):
+    cfg = MTPConfig(
+        window_size=4, benchmark_tokens=8, benchmark_tool_calls=0, benchmark_warmup=0
+    )
+    workload = build_workload(cfg, seed=42)
+    upstream = _install_upstream(
+        monkeypatch,
+        frames=[
+            'data: {"choices":[{"delta":{"content":"x"}}]}' for _ in range(8)
+        ]
+        + ["data: [DONE]"],
+    )
+
+    result = asyncio.run(HttpEngine(cfg).run(workload, "aligned"))
+
+    assert result.total_tokens == 8
+    assert upstream.stream_calls == 1
