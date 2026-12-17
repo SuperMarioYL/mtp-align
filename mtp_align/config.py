@@ -27,8 +27,8 @@ class MTPConfig:
         single model-specific knob the scheduler depends on.
     flush_policy:
         ``"window_boundary"`` (default) flushes queued tool calls only at window
-        boundaries; ``"eager"`` flushes as soon as the batch is full even mid
-        window (trades continuity for latency — kept for A/B experiments).
+        boundaries; ``"eager"`` flushes once the window is past its first token
+        (trades continuity for latency — kept for A/B experiments).
     max_batch:
         Maximum tool calls buffered before an early flush regardless of policy.
     benchmark_*:
