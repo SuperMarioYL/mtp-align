@@ -4,6 +4,59 @@ All notable changes to MTP-Align are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [semantic versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-18
+
+### Fixed
+
+- **Proxy: a terminal `finish_reason` chunk is a flush point.** A tool-call
+  delta deferred mid-window was emitted after the terminal chunk, so clients
+  that finalize the choice on `finish_reason` never saw the tool call.
+  Buffered tool-call deltas now drain before the `finish_reason` chunk.
+- **Proxy: each chat completion owns an isolated scheduler and metrics
+  collector.** Concurrent requests shared one scheduler and metrics
+  collector, so starting request B reset A's window position, pending batch,
+  and token accounting. Per-request state is now created inside the handler;
+  `/health` reports a snapshot of the most recently started request.
+- **Proxy: mid-stream upstream errors drain buffered tool calls and clear
+  pending state.** A `ReadError` skipped the post-loop drain, dropping a
+  received tool-call chunk and leaving a stale pending batch in `/health`.
+  Normal end, HTTP errors, and cancellation now share one cleanup path that
+  drains buffered deltas before the 502 error event and clears pending state.
+- **Proxy: multi-line SSE events stay one event.** A JSON payload split
+  across `data:` lines became malformed downstream events and lost token
+  accounting. Upstream lines are buffered to the blank separator, data lines
+  are joined with LF per WHATWG SSE, and the whole event is forwarded with
+  one trailing blank line.
+- **Proxy: streaming applies finite upstream timeouts.** The streaming
+  client used `timeout=None`, so a stalled upstream blocked forever after
+  committing 200 SSE headers. It now uses bounded connect/read/write/pool
+  timeouts, so a timeout enters the existing 502 SSE error path.
+- **Proxy: chat completions returns pre-stream upstream statuses.** An
+  upstream 400/401/503 was turned into HTTP 200 with an SSE error frame.
+  The upstream response is now inspected before the downstream response is
+  constructed, and non-streaming error statuses and bodies pass through
+  verbatim.
+- **Proxy: malformed SSE payloads no longer crash the stream.** Non-object
+  payloads (`[]`, `null`, numbers, strings) and wrongly typed `choices` /
+  tool-call entries could raise after 200 headers were sent. Non-mapping
+  payloads are forwarded as opaque events and nested extraction is guarded,
+  so the stream still ends with `[DONE]`.
+- **Bench: the HTTP timed region starts when tokens cross warmup.** Both
+  arms recorded `timed_start` after the first stream call returned, dividing
+  the timed token count by microseconds and reporting tps in the millions.
+  Token-arrival timing is now captured inside the stream, and wall time
+  covers the post-warmup decode of timed tokens.
+- **Bench: streamed error frames and empty streams fail loudly.** The HTTP
+  engine counted error payloads as decoded tokens and returned zero-token
+  measurements. It now parses each data frame, raises on an upstream error
+  object or a budgeted zero-token stream, and lets the CLI exit 1 with a
+  one-line error.
+
+### Changed
+
+- Version surfaces bumped in lockstep to 0.5.0: `VERSION`, `pyproject.toml`,
+  `mtp_align.__version__`, and `web/site.json` `content_version`.
+
 ## [0.4.0] - 2026-11-12
 
 ### Fixed
