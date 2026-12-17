@@ -201,6 +201,11 @@ class HttpEngine:
     re-decoded. The aligned arm reads each window to completion before issuing
     the next tool call, mirroring what ``mtp-align serve`` does.
 
+    Token arrival timestamps are captured inside each stream so the timed
+    window starts at the first token after the warmup prefix and ends at the
+    last timed token's arrival, even when a single completion is split across
+    several upstream requests.
+
     Requires a reachable upstream; raises a clear error otherwise. The naive
     A/B is a best-effort real measurement — validate on your hardware (that
     validation *is* the m1 kill-gate).
@@ -218,6 +223,7 @@ class HttpEngine:
         total = 0
         wall_start = time.monotonic()
         timed_start: float | None = None
+        timed_end: float | None = None
         tool_offsets = sorted(workload.tool_call_offsets)
         call_idx = 0
         decoded_prefix: list[str] = []
@@ -229,17 +235,20 @@ class HttpEngine:
                 abort_at = None
                 if mode == "naive" and call_idx < len(tool_offsets):
                     abort_at = tool_offsets[call_idx] - total
-                delivered, chunk = await self._stream_once(
+                delivered, chunk, arrivals = await self._stream_once(
                     client, budget, abort_at, prefix="".join(decoded_prefix)
                 )
                 if delivered == 0:
                     break
-                for i in range(delivered):
-                    scheduler.on_token(Token(offset=total + i + 1))
+                for i, arrived_at in enumerate(arrivals):
+                    offset = total + i + 1
+                    scheduler.on_token(Token(offset=offset))
+                    # the timed region starts at the first token after warmup
+                    if offset > warmup:
+                        if timed_start is None:
+                            timed_start = arrived_at
+                        timed_end = arrived_at
                 total += delivered
-                # the clock starts once the warmup prefix has been decoded
-                if timed_start is None and total > warmup:
-                    timed_start = time.monotonic()
                 decoded_prefix.append(chunk)
 
                 if mode == "naive" and call_idx < len(tool_offsets) and total >= tool_offsets[call_idx]:
@@ -261,7 +270,10 @@ class HttpEngine:
                     # drain remaining tokens without further aborts
                     pass
 
-        wall = time.monotonic() - (timed_start if timed_start is not None else wall_start)
+        if timed_start is not None and timed_end is not None:
+            wall = timed_end - timed_start
+        else:
+            wall = time.monotonic() - wall_start
         timed_tokens = max(total - warmup, 0)
         return ModeResult(
             mode=mode,
@@ -291,8 +303,8 @@ class HttpEngine:
         abort_at: int | None,
         *,
         prefix: str,
-    ) -> tuple[int, str]:
-        """Stream one completion; return (tokens delivered, decoded text)."""
+    ) -> tuple[int, str, list[float]]:
+        """Stream one completion; return (tokens delivered, decoded text, arrival times)."""
         content = (
             "Output the integers from 1 to 400, one per line, no commentary. Begin: 1"
             + (f"\nContinue after: {prefix[-200:]}" if prefix else "")
@@ -306,6 +318,7 @@ class HttpEngine:
         }
         delivered = 0
         chunk = []
+        arrivals: list[float] = []
         try:
             async with client.stream(
                 "POST", f"{self.config.upstream}/v1/chat/completions", json=body
@@ -319,6 +332,7 @@ class HttpEngine:
                         break
                     # one SSE data frame ≈ one token chunk in the streaming protocol
                     delivered += 1
+                    arrivals.append(time.monotonic())
                     chunk.append(data)
                     if abort_at is not None and delivered >= abort_at:
                         break  # agent cuts to a tool → connection aborts
@@ -327,7 +341,7 @@ class HttpEngine:
                 f"stream from {self.config.upstream} failed: {exc}. "
                 "Check the model is loaded with MTP/DSpark enabled."
             ) from exc
-        return delivered, "".join(chunk)[:200]
+        return delivered, "".join(chunk)[:200], arrivals
 
 
 # ---------------------------------------------------------------------------
