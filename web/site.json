@@ -67,8 +67,14 @@
     "source": "https://github.com/SuperMarioYL/mtp-align/blob/main/docs/demo-results.json",
     "steps": [
       {
-        "label": "Recorded run",
-        "body": "One queued synthetic tool call passes through the production four-token scheduling state machine. No GPU decode, SSE token-boundary validation or throughput measurement.",
+        "label": {
+          "en": "Recorded run",
+          "zh": "已录制运行"
+        },
+        "body": {
+          "en": "One queued synthetic tool call passes through the production four-token scheduling state machine. No GPU decode, SSE token-boundary validation or throughput measurement.",
+          "zh": "一次排队的合成工具调用经过生产环境的四 token 调度状态机；不涉及 GPU 解码、SSE token 边界验证或吞吐测量。"
+        },
         "command": ".venv/bin/python examples/presentation-demo.py",
         "output": "token 0: wait\ntoken 1: wait\ntoken 2: wait\ntoken 3: flush\nflushed calls: ['lookup']\nwindows completed: 1",
         "image": "/assets/presentation/demo-0-light.svg",
@@ -112,8 +118,8 @@
       "zh": "尚未建立 GPU 吞吐收益证据；合成基准使用假设时间与中断成本。"
     },
     {
-      "en": "The proxy is experimental; mid-stream backpressure and cross-delta tool-call argument reconstruction still need real-workload validation. v0.3.0 hardened the request error paths: malformed bodies answer 400, and non-JSON upstream responses pass through verbatim.",
-      "zh": "代理属于实验实现；流内背压与跨分片工具调用参数拼装仍需真实负载验证。v0.3.0 已加固请求错误路径：畸形请求返回 400，非 JSON 上游响应原样透传。"
+      "en": "The proxy is experimental; mid-stream backpressure and cross-delta tool-call argument reconstruction still need real-workload validation. Since v0.5.0, proxy requests keep isolated per-request state and bounded upstream timeouts, and malformed bodies return a structured JSON error.",
+      "zh": "代理属于实验实现；流内背压与跨分片工具调用参数拼装仍需真实负载验证。自 v0.5.0 起，代理请求保持逐请求隔离状态与有界上游超时，畸形请求返回结构化 JSON 错误。"
     }
   ],
   "scene": {

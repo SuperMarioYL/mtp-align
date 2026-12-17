@@ -62,7 +62,7 @@
         "detail": "Direct scheduling API"
       },
       {
-        "title": "SSE proxy scaffold",
+        "title": "SSE streaming proxy",
         "detail": "Chat-completions forwarding"
       },
       {
