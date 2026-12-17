@@ -26,7 +26,7 @@ DeepSeek-V4's multi-token prediction (MTP) can decode several tokens in one forw
   <a href="https://github.com/SuperMarioYL/mtp-align/releases"><img src="https://img.shields.io/github/v/release/SuperMarioYL/mtp-align?style=flat&color=blue&label=release" alt="release"></a>
   <img src="https://img.shields.io/github/actions/workflow/status/SuperMarioYL/mtp-align/ci.yml?branch=main&label=CI&style=flat" alt="CI">
   <img src="https://img.shields.io/badge/Python-3.12%2B-3776AB?style=flat&logo=python&logoColor=white" alt="Python 3.12+">
-  <img src="https://img.shields.io/badge/MTP-aware-window%20scheduler-5E5CE6?style=flat" alt="MTP-aware window scheduler">
+  <img src="https://img.shields.io/badge/MTP--aware-window%20scheduler-5E5CE6?style=flat" alt="MTP-aware window scheduler">
   <img src="https://img.shields.io/badge/DeepSeek--V4-10A37F?style=flat" alt="DeepSeek-V4">
 </p>
 
