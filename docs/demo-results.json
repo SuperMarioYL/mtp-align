@@ -1,7 +1,8 @@
 {
   "schema": 1,
-  "source_revision": "1eaac376d9ccf3a2d94b7e3e4e04b1a67a137ba0",
-  "scope": "One queued synthetic tool call passes through the production four-token scheduling state machine. No GPU decode, SSE token-boundary validation or throughput measurement.",
+  "version": "0.5.0",
+  "source_revision": "b2612d7608c57026923bb77f934bb668c55667b8",
+  "scope": "One queued synthetic tool call passes through the production four-token scheduling state machine, plus the GPU-free synthetic kill-gate benchmark. No GPU decode, SSE token-boundary validation or throughput measurement.",
   "steps": [
     {
       "label": "Recorded run",
@@ -9,5 +10,12 @@
       "command": ".venv/bin/python examples/presentation-demo.py",
       "output": "token 0: wait\ntoken 1: wait\ntoken 2: wait\ntoken 3: flush\nflushed calls: ['lookup']\nwindows completed: 1"
     }
-  ]
+  ],
+  "benchmark": {
+    "label": "Synthetic kill-gate benchmark",
+    "body": "GPU-free model-based upper bound; not a GPU measurement. The real kill-gate is `mtp-align bench --upstream <url>` against a running llama.cpp DeepSeek-V4 server.",
+    "command": ".venv/bin/mtp-align bench --tokens 512 --tool-calls 12 --window 4",
+    "output": "       MTP-Align benchmark — naive vs. MTP-aligned decode       \n┏━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━┳━━━━━━━┳━━━━━━━━━━━━━━┳━━━━━━━━━┓\n┃ mode    ┃ tokens ┃ wall (s) ┃   tps ┃ continuity % ┃ delta % ┃\n┡━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━╇━━━━━━━╇━━━━━━━━━━━━━━╇━━━━━━━━━┩\n│ naive   │    480 │   10.612 │ 45.23 │         91.3 │       — │\n│ aligned │    480 │    9.732 │ 49.32 │        100.0 │    +9.0 │\n└─────────┴────────┴──────────┴───────┴──────────────┴─────────┘\n\n✓ kill-gate PASSED: tps delta +9.0% (gate ≥ 5%). MTP-aligned decode recovers throughput.",
+    "stderr": "mtp-align bench  ·  SYNTHETIC (model-based upper bound — not a GPU measurement)\n  workload: 512 tokens (32 warmup), 12 tool calls, window=4"
+  }
 }
