@@ -30,7 +30,7 @@ DeepSeek-V4 的 MTP 多 token 预测能在一次前向传播里解码多个 toke
   <img src="https://img.shields.io/badge/DeepSeek--V4-10A37F?style=flat" alt="DeepSeek-V4">
 </p>
 
-<h2><img src="https://api.iconify.design/tabler:bulb.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> 为什么需要 MTP-Align</h2>
+<h2><img src="https://api.iconify.design/tabler/bulb.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> 为什么需要 MTP-Align</h2>
 
 DeepSeek-V4 的 MTP 让单次前向传播吐出多个 token，**但只在解码流连续时成立**。Agent 的工具调用循环恰恰打破这种连续性：每次工具调用都在窗口中途打断流，把多 token 吞吐压回单 token 解码。MTP-Align 把工具调用排队到解码窗口边界再 flush，避免窗口尾部的 token 被浪费。
 
@@ -43,7 +43,7 @@ DeepSeek-V4 的 MTP 让单次前向传播吐出多个 token，**但只在解码�
 
 > **说明**：MTP 增益被打断这一核心论点必须用真实上游验证。默认 `mtp-align bench` 的数值来自合成时间模型（模型上界），不是 GPU 实测；真正的 kill-gate 是 `mtp-align bench --upstream <你的 llama.cpp 地址>`。若 delta < 5%，项目到此为止。
 
-<h2><img src="https://api.iconify.design/tabler:topology-star-3.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> 架构</h2>
+<h2><img src="https://api.iconify.design/tabler/topology-star-3.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> 架构</h2>
 
 <p align="center">
   <picture>
@@ -67,7 +67,7 @@ DeepSeek-V4 的 MTP 让单次前向传播吐出多个 token，**但只在解码�
 
 核心原语是 **MTP 解码窗口**——调度器层面对 DeepSeek-V4 多 token 预测批的建模：一次前向传播吐出 `window_size` 个 token（DSV4 为 4）。如果 agent 在窗口中途打断流去触发工具调用，窗口里剩下的 token 就被浪费。调度器跟踪窗口边界，把工具调用 flush 推迟到边界，让窗口跑满。这是 DeepSeek 特有的解码结构——GPT/Claude 单 token 流没有窗口可对齐。
 
-<h2><img src="https://api.iconify.design/tabler:rocket.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> 快速开始</h2>
+<h2><img src="https://api.iconify.design/tabler/rocket.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> 快速开始</h2>
 
 需要 Python ≥ 3.12。从源码安装并在仓库根目录运行：
 
@@ -101,7 +101,7 @@ export OPENAI_BASE_URL=http://localhost:8090/v1
 curl http://localhost:8090/health
 ```
 
-<h2><img src="https://api.iconify.design/tabler:terminal-2.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> 实际运行示例</h2>
+<h2><img src="https://api.iconify.design/tabler/terminal-2.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> 实际运行示例</h2>
 
 <p align="center">
   <picture>
@@ -151,7 +151,7 @@ windows completed: 1
 
 随仓 GIF 是已有终端录制，可用 `docs/demo.tape`（vhs）重渲染；`.github/workflows/demo.yml` 提供手动刷新入口。
 
-<h2><img src="https://api.iconify.design/tabler:tool.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> 用法</h2>
+<h2><img src="https://api.iconify.design/tabler/tool.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> 用法</h2>
 
 ```bash
 # 1. 合成基准（CI / 无 GPU 环境，永远可跑）
@@ -182,7 +182,7 @@ python examples/benchmark.py
 - 上游在流开始前返回 4xx/5xx 时，原状态码与响应体透传；流开始后的失败输出一个 SSE error 事件后跟 `[DONE]`。
 - 请求体不是合法 JSON 时返回 400；非对象或类型错误的 SSE payload 被当作不透明事件转发，不会中断流。
 
-<h2><img src="https://api.iconify.design/tabler:adjustments.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> 配置</h2>
+<h2><img src="https://api.iconify.design/tabler/adjustments.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> 配置</h2>
 
 `MTPConfig` 的关键字段（`mtp_align/config.py`）：
 
@@ -203,7 +203,7 @@ python examples/benchmark.py
 
 `window_latency_s` 与 `tool_overhead_s` 只是合成模型假设；配置本身不证明服务器优化。
 
-<h2><img src="https://api.iconify.design/tabler:plug-connected.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> 集成与职责分工</h2>
+<h2><img src="https://api.iconify.design/tabler/plug-connected.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> 集成与职责分工</h2>
 
 <p align="center">
   <picture>
@@ -224,7 +224,7 @@ python examples/benchmark.py
 | 配置 | 窗口、批次与 flush 策略的单一配置来源 |
 | 合成基准 | `MockEngine` 与 `HttpEngine` 的 A/B 测量及 kill-gate 退出码 |
 
-<h2><img src="https://api.iconify.design/tabler:alert-triangle.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> 限制与后续方向</h2>
+<h2><img src="https://api.iconify.design/tabler/alert-triangle.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> 限制与后续方向</h2>
 
 - SSE 内容片段不一定对应一个模型 token，代理计数也不能确定真实 MTP 前向传播边界。
 - 尚未建立 GPU 吞吐收益证据；合成基准使用假设时间与中断成本，真实结论取决于 `mtp-align bench --upstream` 的测量。
@@ -233,7 +233,7 @@ python examples/benchmark.py
 
 下一步需要把调度事件对应到实际服务器解码边界，并在真实负载上测量端到端行为。
 
-<h2><img src="https://api.iconify.design/tabler:map-2.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> 路线图</h2>
+<h2><img src="https://api.iconify.design/tabler/map-2.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> 路线图</h2>
 
 - [x] **m1 — 测量 tps delta**：`mtp-align bench` 端到端跑通，打印可证伪的 delta 表，并在 delta < 5% 时以状态码 1 退出。
 - [x] **m2 — 构建 MTP 代理**：FastAPI 代理拦截 `/v1/chat/completions`，跟踪 MTP 窗口，工具调用在边界或 `finish_reason` 前刷新；实时指标输出到 stderr。
@@ -243,6 +243,6 @@ python examples/benchmark.py
 - [ ] 非 DeepSeek MTP 模型支持。
 - [ ] 商业版舰队遥测与 SLA（不在当前开源范围内）。
 
-<h2><img src="https://api.iconify.design/tabler:license.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> License</h2>
+<h2><img src="https://api.iconify.design/tabler/license.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> License</h2>
 
 <p align="center"><sub><a href="./LICENSE">MIT</a> © 2026 SuperMarioYL</sub></p>

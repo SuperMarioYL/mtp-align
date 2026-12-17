@@ -30,7 +30,7 @@ DeepSeek-V4's multi-token prediction (MTP) can decode several tokens in one forw
   <img src="https://img.shields.io/badge/DeepSeek--V4-10A37F?style=flat" alt="DeepSeek-V4">
 </p>
 
-<h2><img src="https://api.iconify.design/tabler:bulb.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> Why MTP-Align</h2>
+<h2><img src="https://api.iconify.design/tabler/bulb.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> Why MTP-Align</h2>
 
 DeepSeek-V4's MTP emits multiple tokens per forward pass, **but only while the decode stream stays continuous**. An agent tool-call loop breaks that continuity: every tool call interrupts the stream mid-window and pushes multi-token throughput back to single-token decoding. MTP-Align queues tool calls until a decode-window boundary and flushes them there, avoiding wasted tokens at the tail of an abandoned window.
 
@@ -43,7 +43,7 @@ The current implementation covers the full path, but the throughput claim still 
 
 > **Note**: Whether MTP gain is disrupted by tool calls is the core thesis and must be verified against a real upstream. The default `mtp-align bench` numbers come from a synthetic timing model (a model-based upper bound), not a GPU measurement; the real kill-gate is `mtp-align bench --upstream <your llama.cpp URL>`. If delta < 5%, the project stops here.
 
-<h2><img src="https://api.iconify.design/tabler:topology-star-3.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> Architecture</h2>
+<h2><img src="https://api.iconify.design/tabler/topology-star-3.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> Architecture</h2>
 
 <p align="center">
   <picture>
@@ -67,7 +67,7 @@ Three components, and we ship the middle one: the agent framework (OpenCode / He
 
 The core primitive is the **MTP decode window** — a scheduler-level model of DeepSeek-V4's multi-token prediction batch: one forward pass emits `window_size` tokens (4 for DSV4). If the agent interrupts the stream mid-window to fire a tool call, the remaining tokens in that window are wasted. The scheduler tracks the window boundary and defers tool-call flushes to it so the window runs to completion. This is a DeepSeek-specific decode structure — GPT/Claude single-token streams have no window to align against.
 
-<h2><img src="https://api.iconify.design/tabler:rocket.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> Quickstart</h2>
+<h2><img src="https://api.iconify.design/tabler/rocket.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> Quickstart</h2>
 
 Requires Python ≥ 3.12. Install from source and run from the repository root:
 
@@ -101,7 +101,7 @@ Inspect the current window and pending calls:
 curl http://localhost:8090/health
 ```
 
-<h2><img src="https://api.iconify.design/tabler:terminal-2.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> Recorded demo</h2>
+<h2><img src="https://api.iconify.design/tabler/terminal-2.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> Recorded demo</h2>
 
 <p align="center">
   <picture>
@@ -151,7 +151,7 @@ These numbers come from `MockEngine`'s synthetic timing model (a model-based upp
 
 The committed GIF is the existing terminal recording and can be re-rendered with `docs/demo.tape` (vhs); `.github/workflows/demo.yml` is the manual refresh entry point.
 
-<h2><img src="https://api.iconify.design/tabler:tool.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> Usage</h2>
+<h2><img src="https://api.iconify.design/tabler/tool.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> Usage</h2>
 
 ```bash
 # 1. Synthetic benchmark (CI / GPU-free environments, always available)
@@ -182,7 +182,7 @@ Proxy behavior in brief:
 - Upstream 4xx/5xx statuses before the stream starts pass through with the original status and body; failures after the stream starts emit one SSE error event followed by `[DONE]`.
 - Malformed request JSON returns 400; non-object or wrongly typed SSE payloads are forwarded as opaque events without aborting the stream.
 
-<h2><img src="https://api.iconify.design/tabler:adjustments.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> Configuration</h2>
+<h2><img src="https://api.iconify.design/tabler/adjustments.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> Configuration</h2>
 
 Key `MTPConfig` fields (`mtp_align/config.py`):
 
@@ -203,7 +203,7 @@ Key `MTPConfig` fields (`mtp_align/config.py`):
 
 `window_latency_s` and `tool_overhead_s` are synthetic model assumptions only; configuration alone does not prove a server optimization.
 
-<h2><img src="https://api.iconify.design/tabler:plug-connected.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> Integrations and responsibilities</h2>
+<h2><img src="https://api.iconify.design/tabler/plug-connected.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> Integrations and responsibilities</h2>
 
 <p align="center">
   <picture>
@@ -224,7 +224,7 @@ The following routes are implemented in the source. OpenAI-compatible clients su
 | Config | Single source for window, batch, and flush policy |
 | Synthetic benchmark | `MockEngine` and `HttpEngine` A/B measurement plus kill-gate exit status |
 
-<h2><img src="https://api.iconify.design/tabler:alert-triangle.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> Limits and next steps</h2>
+<h2><img src="https://api.iconify.design/tabler/alert-triangle.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> Limits and next steps</h2>
 
 - An SSE content chunk is not necessarily one model token, and proxy counts do not establish actual MTP forward-pass boundaries.
 - No GPU throughput benefit is established. The synthetic benchmark uses assumed timing and interruption costs; the real result depends on measuring with `mtp-align bench --upstream`.
@@ -233,7 +233,7 @@ The following routes are implemented in the source. OpenAI-compatible clients su
 
 The next requirement is matching scheduler events to observed server decode boundaries and measuring end-to-end behavior with real workloads.
 
-<h2><img src="https://api.iconify.design/tabler:map-2.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> Roadmap</h2>
+<h2><img src="https://api.iconify.design/tabler/map-2.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> Roadmap</h2>
 
 - [x] **m1 — Measure tps delta**: `mtp-align bench` runs end-to-end, prints a falsifiable delta table, and exits 1 when delta < 5%.
 - [x] **m2 — Build the MTP proxy**: the FastAPI proxy intercepts `/v1/chat/completions`, tracks the MTP window, flushes tool calls at boundaries or before `finish_reason`, and logs live metrics to stderr.
@@ -243,6 +243,6 @@ The next requirement is matching scheduler events to observed server decode boun
 - [ ] Support non-DeepSeek MTP models.
 - [ ] Commercial fleet telemetry and SLA (outside the current open-source scope).
 
-<h2><img src="https://api.iconify.design/tabler:license.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> License</h2>
+<h2><img src="https://api.iconify.design/tabler/license.svg?color=%23bd56e6&width=24" height="22" align="absmiddle" alt=""> License</h2>
 
 <p align="center"><sub><a href="./LICENSE">MIT</a> © 2026 SuperMarioYL</sub></p>
